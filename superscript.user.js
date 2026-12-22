@@ -5,7 +5,7 @@
 // @author        RainbowlabsInc
 // @copyright     2026, RainbowlabsInc
 // @license       MIT
-// @version       0.2.4
+// @version       0.2.5
 // @icon          https://github.com/RainbowLabsInc/Kleinanzeigen.de_Superscript/raw/main/assets/icon48.png
 // @homepage      https://github.com/RainbowLabsInc/Kleinanzeigen.de_Superscript
 // @updateURL     https://github.com/RainbowLabsInc/Kleinanzeigen.de_Superscript/raw/main/superscript.user.js
@@ -47,7 +47,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '0.2.4';
+    const VERSION = '0.2.5';
 
     // Läuft auf der Startseite und auf Seiten unter /s-… (siehe @match).
     // Nur auf kleinanzeigen.de laufen – zusätzlich zu @match, falls der Script-Manager
@@ -3348,10 +3348,10 @@ KS.module("blockliste", {"label":"Nutzer ausblenden","version":"0.3.5","descript
 });
 
 // ========================================================================
-// Modul „Preisverlauf & Gesehen“ 0.2.4: src/preisverlauf.js
+// Modul „Preisverlauf & Gesehen“ 0.2.5: src/preisverlauf.js
 // Nur im Superscript
 // ========================================================================
-KS.module("preisverlauf", {"label":"Preisverlauf & Gesehen","version":"0.2.4","description":"Preisänderungen, „Neu“ seit dem letzten Besuch einer Suche und schon gesehene Anzeigen markieren."}, function () {
+KS.module("preisverlauf", {"label":"Preisverlauf & Gesehen","version":"0.2.5","description":"Preisänderungen, „Neu“ seit dem letzten Besuch einer Suche und schon gesehene Anzeigen markieren."}, function () {
 /*
  * Modul: Preisverlauf & Gesehen
  * -----------------------------
@@ -3392,6 +3392,9 @@ KS.module("preisverlauf", {"label":"Preisverlauf & Gesehen","version":"0.2.4","d
         },
         // So viele Anzeigen merken; zuerst fallen die heraus, die am längsten nicht mehr auftauchten
         adsMax: 20000,
+        // Erst aussortieren, wenn so viele zusätzlich da sind (5 %): Das Sortieren ist teuer und
+        // wäre bei vollem Bestand sonst bei fast jedem Speichern nötig
+        adsSlack: 1000,
         searchesMax: 300,
         // Preisänderungen pro Anzeige
         historyMax: 12,
@@ -3521,17 +3524,17 @@ KS.module("preisverlauf", {"label":"Preisverlauf & Gesehen","version":"0.2.4","d
         return e;
     }
 
-    function loadAds() {
-        const out = {};
+    // Gespeicherter Stand ungeprüft: Alle Einträge zu prüfen dauert bei vollem Bestand zu lange.
+    // Einzelne Einträge deshalb nur über getAd() lesen. Kopie, damit Änderungen nicht auf ein
+    // Objekt des Userscript-Managers durchschlagen.
+    function loadRawAds() {
         const raw = load(CONFIG.keys.ads, {});
-        if (isObj(raw)) {
-            for (const [id, v] of Object.entries(raw)) {
-                const e = /^\d{1,15}$/.test(id) && cleanEntry(v);
-                if (e) out[id] = e;
-            }
-        }
-        return out;
+        return isObj(raw) ? { ...raw } : {};
     }
+
+    // Alle Einträge geprüft (nur für die Zählung in den Einstellungen)
+    const loadAds = () => Object.entries(loadRawAds())
+        .map(([id, v]) => (/^\d{1,15}$/.test(id) ? cleanEntry(v) : null)).filter(Boolean);
 
     function loadSettings() {
         const s = { ...CONFIG.defaultSettings };
@@ -3543,9 +3546,22 @@ KS.module("preisverlauf", {"label":"Preisverlauf & Gesehen","version":"0.2.4","d
         return s;
     }
 
-    let ads = loadAds();
+    let ads = loadRawAds(); // ungeprüft, lesen über getAd()
     let settings = loadSettings();
     const dirty = new Set(); // geänderte Anzeigen, noch nicht gespeichert
+    const checked = new WeakSet(); // schon geprüfte Einträge aus ads
+
+    // Eintrag einer Anzeige, beim ersten Zugriff geprüft; null, wenn es keinen brauchbaren gibt
+    function getAd(adId) {
+        const raw = ads[adId];
+        if (!raw || checked.has(raw)) return raw || null;
+        const e = cleanEntry(raw);
+        if (e) {
+            checked.add(e);
+            ads[adId] = e;
+        }
+        return e;
+    }
 
     // Preisverlauf: sortiert, aufeinanderfolgende gleiche Preise zusammengefasst, gekürzt
     function tidyHistory(list) {
@@ -3568,18 +3584,22 @@ KS.module("preisverlauf", {"label":"Preisverlauf & Gesehen","version":"0.2.4","d
     // Vor dem Speichern mit dem gespeicherten Stand zusammenführen, damit parallel offene Tabs
     // nichts überschreiben
     function mergeWithStored() {
-        const stored = loadAds();
-        dirty.forEach(id => { stored[id] = mergeEntry(stored[id], ads[id]); });
+        const stored = loadRawAds();
+        dirty.forEach(id => { stored[id] = mergeEntry(cleanEntry(stored[id]), getAd(id)); });
         return stored;
     }
 
-    function prune(map, max, age) {
+    // Kürzt map auf max Einträge, sobald mehr als max + slack da sind
+    function prune(map, max, age, slack = 0) {
         const keys = Object.keys(map);
-        if (keys.length <= max) return;
+        if (keys.length <= max + slack) return;
         keys.sort((a, b) => age(map[a]) - age(map[b]))
             .slice(0, keys.length - max)
             .forEach(k => { delete map[k]; });
     }
+
+    // Zuletzt aufgetaucht; beschädigte Einträge zählen als älteste
+    const adAge = (e) => (isObj(e) ? num(e.l) || num(e.o) || num(e.f) : 0);
 
     let flushTimer = null;
 
@@ -3588,7 +3608,7 @@ KS.module("preisverlauf", {"label":"Preisverlauf & Gesehen","version":"0.2.4","d
         flushTimer = null;
         if (!dirty.size) return;
         const merged = mergeWithStored();
-        prune(merged, CONFIG.adsMax, e => e.l || e.o || e.f || 0);
+        prune(merged, CONFIG.adsMax, adAge, CONFIG.adsSlack);
         dirty.clear();
         ads = merged;
         save(CONFIG.keys.ads, merged);
@@ -3598,7 +3618,14 @@ KS.module("preisverlauf", {"label":"Preisverlauf & Gesehen","version":"0.2.4","d
         if (dirty.size && !flushTimer) flushTimer = setTimeout(flush, CONFIG.flushDelayMs);
     }
 
-    const entry = (adId) => ads[adId] || (ads[adId] = { p: [] });
+    function entry(adId) {
+        const known = getAd(adId);
+        if (known) return known;
+        const e = { p: [] };
+        checked.add(e);
+        ads[adId] = e;
+        return e;
+    }
 
     // Preis beobachten: nur Änderungen landen im Verlauf
     function observe(adId, priceText) {
@@ -3773,7 +3800,7 @@ KS.module("preisverlauf", {"label":"Preisverlauf & Gesehen","version":"0.2.4","d
     function openPopover(adId, title, btn) {
         if (pop && pop.btn === btn) { closePopover(); return; }
         closePopover();
-        const e = ads[adId];
+        const e = getAd(adId);
         if (!e) return;
         const root = el('div', { className: 'kps-ui kps-pop', role: 'dialog', 'aria-label': 'Preisverlauf' });
         const onKey = (ev) => { if (ev.key === 'Escape') { ev.stopPropagation(); closePopover(); } };
@@ -3927,7 +3954,7 @@ KS.module("preisverlauf", {"label":"Preisverlauf & Gesehen","version":"0.2.4","d
             else markSeen(info.adId);
         }
 
-        const e = ads[info.adId];
+        const e = getAd(info.adId);
         const v = viewState(e);
         const sig = JSON.stringify([v, e && e.f, e && e.o]);
         const box = card.querySelector('.kps-badges');
@@ -3997,7 +4024,8 @@ KS.module("preisverlauf", {"label":"Preisverlauf & Gesehen","version":"0.2.4","d
     function runDetail() {
         const adId = getAdIdFromUrl(window.location.href);
         if (!adId) return;
-        const before = ads[adId] ? { ...ads[adId] } : null;
+        const known = getAd(adId);
+        const before = known ? { ...known } : null;
         const e = entry(adId);
         const now = Date.now();
         if (!e.f) e.f = now;
@@ -4010,7 +4038,7 @@ KS.module("preisverlauf", {"label":"Preisverlauf & Gesehen","version":"0.2.4","d
         let reinserts = 0;
 
         const render = () => {
-            const cur = ads[adId];
+            const cur = getAd(adId);
             if (!cur) return null;
             const lines = [];
             if (cur.p.length > 1) {
@@ -4062,7 +4090,7 @@ KS.module("preisverlauf", {"label":"Preisverlauf & Gesehen","version":"0.2.4","d
     }
 
     KS.addSettings('preisverlauf', () => {
-        const all = Object.values(loadAds());
+        const all = loadAds();
         const changed = all.filter(e => e.p.length > 1).length;
         const status = el('span', { className: 'ks-spacer ks-muted' },
             `${all.length} Anzeige${all.length === 1 ? '' : 'n'} im Verlauf, davon ${changed} mit Preisänderung.`);
@@ -4087,7 +4115,7 @@ KS.module("preisverlauf", {"label":"Preisverlauf & Gesehen","version":"0.2.4","d
                         status.textContent = 'Verlauf gelöscht.';
                         ev.target.disabled = true;
                     } }, 'Verlauf löschen')),
-            el('p', { className: 'ks-hint' }, `Es werden höchstens ${CONFIG.adsMax.toLocaleString('de-DE')} Anzeigen gemerkt; `
+            el('p', { className: 'ks-hint' }, `Es werden höchstens ${(CONFIG.adsMax + CONFIG.adsSlack).toLocaleString('de-DE')} Anzeigen gemerkt; `
                 + 'die am längsten nicht mehr gesehenen fallen zuerst heraus. Kleinanzeigen bekommt davon nichts mit.'),
         ];
     });
@@ -4110,10 +4138,10 @@ KS.module("preisverlauf", {"label":"Preisverlauf & Gesehen","version":"0.2.4","d
 });
 
 // ========================================================================
-// Modul „Gespeicherte Suchen“ 0.2.4: src/suchen.js
+// Modul „Gespeicherte Suchen“ 0.2.5: src/suchen.js
 // Nur im Superscript
 // ========================================================================
-KS.module("suchen", {"label":"Gespeicherte Suchen","version":"0.2.4","description":"Sidebar mit eigenen, benannten Suchen zum schnellen Umschalten, optional mit Zähler für neue Anzeigen."}, function () {
+KS.module("suchen", {"label":"Gespeicherte Suchen","version":"0.2.5","description":"Sidebar mit eigenen, benannten Suchen zum schnellen Umschalten, optional mit Zähler für neue Anzeigen."}, function () {
 /*
  * Modul: Gespeicherte Suchen
  * --------------------------
