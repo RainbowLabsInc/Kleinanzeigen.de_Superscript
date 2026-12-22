@@ -53,7 +53,7 @@
         // Preis auf der Anzeigenseite (Stand 10/2026, Rückfall: reiner Preistext nahe der Überschrift)
         detailPriceSelectors: ['#viewad-price'],
         // Bedienelemente anderer Module, die beim Lesen des Preises ignoriert werden
-        foreignUi: '.kps-ui, .klm-wrap, .klm-menu, .kua-ui',
+        foreignUi: '.kps-ui, .klm-wrap, .klm-menu, .kua-ui, .ksw-ui',
     };
 
     const { el, load, save, isObj } = KS;
@@ -579,8 +579,9 @@
         entries.forEach(en => {
             if (!en.isIntersecting) return;
             const card = en.target;
-            // Eingeklappte Anzeigen blockierter Anbieter zählen nicht als gesehen
-            if (card.dataset.kuaState === 'collapsed' || card.closest('[data-kua-hidden]')) return;
+            // Eingeklappte Anzeigen (blockierter Anbieter, Stichwort) zählen nicht als gesehen
+            if (card.dataset.kuaState === 'collapsed' || card.dataset.kswState === 'collapsed') return;
+            if (card.closest('[data-kua-hidden], [data-ksw-hidden]')) return;
             seenObserver.unobserve(card);
             if (card.dataset.kpsAdid) markSeen(card.dataset.kpsAdid);
         });
@@ -764,6 +765,78 @@
             el('p', { className: 'ks-hint' }, `Es werden höchstens ${(CONFIG.adsMax + CONFIG.adsSlack).toLocaleString('de-DE')} Anzeigen gemerkt; `
                 + 'die am längsten nicht mehr gesehenen fallen zuerst heraus. Kleinanzeigen bekommt davon nichts mit.'),
         ];
+    });
+
+    // ------------------------------------------------------------------
+    // Export und Import (siehe src/uebertragen.js)
+    // ------------------------------------------------------------------
+
+    const loadVisits = () => {
+        const raw = load(CONFIG.keys.searches, {});
+        return isObj(raw) ? raw : {};
+    };
+
+    // Eintrag aus einer Datei: nur plausible Zeiten und echte Preistexte, sonst null
+    function importEntry(raw) {
+        if (!isObj(raw)) return null;
+        const t = KS.importTime;
+        const e = cleanEntry({
+            f: t(raw.f), l: t(raw.l), o: t(raw.o),
+            p: (Array.isArray(raw.p) ? raw.p : []).filter(x => Array.isArray(x) && t(x[0]) && typeof x[1] === 'string' && isPriceOnly(x[1])),
+        });
+        e.p = tidyHistory(e.p);
+        return e.f || e.l || e.o || e.p.length ? e : null;
+    }
+
+    // Führt die Daten einer Datei mit dem gespeicherten Stand zusammen, ohne zu speichern
+    function mergeImport(data) {
+        const map = loadRawAds();
+        const visits = loadVisits();
+        const r = { map, visits, added: 0, existing: 0, invalid: 0, full: 0 };
+        for (const [id, raw] of Object.entries(data.ads)) {
+            const e = /^\d{1,15}$/.test(id) ? importEntry(raw) : null;
+            if (!e) { r.invalid++; continue; }
+            if (map[id]) r.existing++; else r.added++;
+            map[id] = mergeEntry(cleanEntry(map[id]), e);
+        }
+        const total = Object.keys(map).length;
+        prune(map, CONFIG.adsMax, adAge, CONFIG.adsSlack);
+        r.full = total - Object.keys(map).length;
+        for (const [key, raw] of Object.entries(isObj(data.visits) ? data.visits : {})) {
+            const ts = KS.importTime(raw);
+            if (ts && key.startsWith('/s-') && key.length <= 1000) visits[key] = Math.max(num(visits[key]), ts);
+        }
+        prune(visits, CONFIG.searchesMax, ts => num(ts));
+        return r;
+    }
+
+    KS.addTransfer('preisverlauf', {
+        label: 'Anzeigen im Preisverlauf',
+        export: () => {
+            flush();
+            const all = {};
+            Object.entries(loadRawAds()).forEach(([id, v]) => {
+                const e = /^\d{1,15}$/.test(id) ? cleanEntry(v) : null;
+                if (e) all[id] = e;
+            });
+            return { count: Object.keys(all).length, data: { ads: all, visits: loadVisits() } };
+        },
+        plan: (data) => {
+            if (!isObj(data) || !isObj(data.ads)) return null;
+            flush();
+            const { added, existing, invalid, full } = mergeImport(data);
+            return {
+                added, existing, invalid, full,
+                apply: () => {
+                    flush();
+                    const { map, visits } = mergeImport(data);
+                    if (!save(CONFIG.keys.ads, map)) return false;
+                    save(CONFIG.keys.searches, visits);
+                    reloadState(false);
+                    return true;
+                },
+            };
+        },
     });
 
     // ------------------------------------------------------------------

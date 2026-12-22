@@ -8,7 +8,9 @@
  *   - Anzeige melden ......... unverändert aus vendor/anzeige-melden.user.js
  *   - Nutzer ausblenden ...... unverändert aus vendor/nutzer-ausblenden.user.js
  *   - Preisverlauf & Gesehen . src/preisverlauf.js (nur im Superscript)
+ *   - Stichwortfilter ........ src/stichwortfilter.js (nur im Superscript)
  *   - Gespeicherte Suchen .... src/suchen.js (nur im Superscript)
+ *   - Export & Import ........ src/uebertragen.js (nur im Superscript)
  *
  * Die beiden übernommenen Scripts gibt es weiterhin einzeln. Ist eins davon zusätzlich
  * installiert, arbeitet pro Modul nur die zuerst gestartete Kopie, die andere bleibt still.
@@ -150,6 +152,10 @@
 
         const addSettings = (id, render) => { sections[id] = render; };
 
+        // Daten eines Moduls für Export und Import anmelden, siehe src/uebertragen.js
+        const transfers = {};      // <Modul-ID> -> { label, export, plan }
+        const addTransfer = (id, handler) => { transfers[id] = handler; };
+
         // --- Styles
 
         const styleEl = document.createElement('style');
@@ -190,6 +196,7 @@
             .ks-status[data-status="external"], .ks-status[data-status="error"] { color: #8a4b00; }
             .ks-note { margin: 0; padding: 8px 10px; border-radius: 8px; background: #f2f1ee; font-size: 13px; }
             .ks-note[data-kind="ok"] { background: #edf7ee; color: #1f5e23; }
+            .ks-note[data-kind="error"] { background: #fff4e5; color: #8a4b00; }
             .ks-action {
                 padding: 7px 14px; border-radius: 999px; border: 1px solid #c9c7c2; background: #fff;
                 font-weight: 600; cursor: pointer; white-space: nowrap;
@@ -212,7 +219,8 @@
             panel = null;
         }
 
-        function openSettings() {
+        // sectionId: Abschnitt eines Moduls, zu dem gleich gescrollt wird
+        function openSettings(sectionId) {
             closeSettings();
             ensureStyles();
             const box = el('div', { className: 'ks-panel', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Superscript-Einstellungen' });
@@ -223,8 +231,10 @@
             panel = { overlay, box, changed: false, cleanup: () => document.removeEventListener('keydown', onKey, true) };
             document.body.appendChild(overlay);
             renderSettings();
-            const first = box.querySelector('input');
-            if (first) first.focus();
+            const section = typeof sectionId === 'string' ? box.querySelector(`[data-section="${sectionId}"]`) : null;
+            if (section) section.scrollIntoView({ block: 'center' });
+            const first = (section || box).querySelector('input');
+            if (first) first.focus({ preventScroll: !!section });
         }
 
         const statusText = {
@@ -252,7 +262,7 @@
 
             const moduleSections = modules
                 .filter(m => m.status === 'on' && sections[m.id])
-                .map(m => el('section', { className: 'ks-section' }, sections[m.id]()));
+                .map(m => el('section', { className: 'ks-section', dataset: { section: m.id } }, sections[m.id]()));
 
             box.replaceChildren(
                 el('div', { className: 'ks-head' },
@@ -274,10 +284,18 @@
         }
 
         if (typeof GM_registerMenuCommand === 'function') {
-            GM_registerMenuCommand('Superscript: Einstellungen', openSettings);
+            GM_registerMenuCommand('Superscript: Einstellungen', () => openSettings());
         }
 
-        return { VERSION, isObj, load, save, onRemoteChange, el, checkbox, radio, searchKey, module, addSettings, openSettings };
+        // Anzeigen-Nummern, die der Stichwortfilter in doc ausblenden würde; ersetzt src/stichwortfilter.js
+        const filteredAdIds = () => new Set();
+
+        // Zeitstempel aus einer importierten Datei: nur Zahlen, nicht aus der Zukunft (ein Tag Luft
+        // für falsch gehende Uhren). Sonst bliebe ein Eintrag für immer der „neueste“.
+        const importTime = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 && v < Date.now() + 24 * 60 * 60 * 1000 ? v : 0);
+
+        return { VERSION, isObj, load, save, onRemoteChange, el, checkbox, radio, searchKey, module, addSettings, openSettings,
+            transfers, addTransfer, importTime, filteredAdIds };
     })();
 
     // ------------------------------------------------------------------

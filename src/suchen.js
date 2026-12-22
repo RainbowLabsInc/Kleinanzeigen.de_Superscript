@@ -12,8 +12,8 @@
  * - optional „3 neu“: lädt die erste Ergebnisseite gespeicherter Suchen im Hintergrund
  *   (standardmäßig aus, höchstens einmal pro Stunde und Suche, pro Seitenaufruf höchstens 5)
  *   und zählt Anzeigen, die beim letzten Besuch der Suche noch nicht da waren. Schon
- *   gesehene (Modul Preisverlauf) und ausgeblendete Anzeigen (Modul Nutzer ausblenden)
- *   zählen nicht mit.
+ *   gesehene (Modul Preisverlauf) und ausgeblendete Anzeigen (Module Nutzer ausblenden und
+ *   Stichwortfilter) zählen nicht mit.
  */
 
 (function () {
@@ -244,8 +244,10 @@
                 });
                 if (!claimed) continue;
                 try {
-                    const ids = mainListAdIds(await fetchDoc(s.url));
-                    updateSearch(s.id, x => { x.count = countNew(x, ids); x.total = ids.length; x.error = ''; });
+                    const doc = await fetchDoc(s.url);
+                    const ids = mainListAdIds(doc);
+                    const filtered = KS.filteredAdIds(doc);
+                    updateSearch(s.id, x => { x.count = countNew(x, ids.filter(id => !filtered.has(id))); x.total = ids.length; x.error = ''; });
                 } catch (e) {
                     updateSearch(s.id, x => { x.error = clip(e.message, 120) || 'Fehler'; });
                 }
@@ -483,6 +485,62 @@
             + 'Gezählt wird nur auf der ersten Ergebnisseite; am genauesten mit der Sortierung „Neueste zuerst“. '
             + 'In Firefox unter Linux wechselt Alt+1 … Alt+9 sonst die Tabs.'),
     ]);
+
+    // ------------------------------------------------------------------
+    // Export und Import (siehe src/uebertragen.js)
+    // ------------------------------------------------------------------
+
+    // Führt die Suchen einer Datei mit den gespeicherten zusammen, ohne zu speichern. Gleich ist,
+    // was dieselbe Adresse hat: Name und Platz bleiben, Besuche und bekannte Anzeigen werden ergänzt.
+    function mergeImport(incoming) {
+        const list = loadSearches();
+        const r = { list, added: 0, existing: 0, invalid: 0, full: 0 };
+        incoming.forEach(raw => {
+            const s = isObj(raw) ? cleanSearch({ ...raw, added: KS.importTime(raw.added), visited: KS.importTime(raw.visited), count: 0, total: 0, checked: 0, error: '' }) : null;
+            if (!s) { r.invalid++; return; }
+            const cur = list.find(x => x.url === s.url);
+            if (cur) {
+                r.existing++;
+                const newer = s.visited > cur.visited;
+                const [older, latest] = newer ? [cur.known, s.known] : [s.known, cur.known];
+                const last = new Set(latest);
+                cur.known = [...older.filter(id => !last.has(id)), ...latest].slice(-CONFIG.knownMax);
+                cur.added = Math.min(cur.added, s.added);
+                // Auf dem anderen Rechner später besucht: der Zähler hier ist überholt, bald neu prüfen
+                if (newer) Object.assign(cur, { visited: s.visited, count: 0, checked: 0 });
+            } else if (list.length >= CONFIG.max) {
+                r.full++;
+            } else {
+                if (list.some(x => x.id === s.id)) s.id = newId();
+                list.push(s);
+                r.added++;
+            }
+        });
+        return r;
+    }
+
+    KS.addTransfer('suchen', {
+        label: 'Gespeicherte Suchen',
+        export: () => {
+            const list = loadSearches();
+            return { count: list.length, data: { searches: list.map(({ id, name, url, added, visited, known }) => ({ id, name, url, added, visited, known })) } };
+        },
+        plan: (data) => {
+            const incoming = isObj(data) && Array.isArray(data.searches) ? data.searches.slice(0, 1000) : null;
+            if (!incoming) return null;
+            const { added, existing, invalid, full } = mergeImport(incoming);
+            return {
+                added, existing, invalid, full,
+                apply: () => {
+                    const { list } = mergeImport(incoming);
+                    if (!save(CONFIG.keys.searches, list)) return false;
+                    searches = list;
+                    render();
+                    return true;
+                },
+            };
+        },
+    });
 
     // ------------------------------------------------------------------
     // Start
