@@ -38,6 +38,9 @@
         },
         // So viele Anzeigen merken; zuerst fallen die heraus, die am längsten nicht mehr auftauchten
         adsMax: 20000,
+        // Erst aussortieren, wenn so viele zusätzlich da sind (5 %): Das Sortieren ist teuer und
+        // wäre bei vollem Bestand sonst bei fast jedem Speichern nötig
+        adsSlack: 1000,
         searchesMax: 300,
         // Preisänderungen pro Anzeige
         historyMax: 12,
@@ -167,17 +170,17 @@
         return e;
     }
 
-    function loadAds() {
-        const out = {};
+    // Gespeicherter Stand ungeprüft: Alle Einträge zu prüfen dauert bei vollem Bestand zu lange.
+    // Einzelne Einträge deshalb nur über getAd() lesen. Kopie, damit Änderungen nicht auf ein
+    // Objekt des Userscript-Managers durchschlagen.
+    function loadRawAds() {
         const raw = load(CONFIG.keys.ads, {});
-        if (isObj(raw)) {
-            for (const [id, v] of Object.entries(raw)) {
-                const e = /^\d{1,15}$/.test(id) && cleanEntry(v);
-                if (e) out[id] = e;
-            }
-        }
-        return out;
+        return isObj(raw) ? { ...raw } : {};
     }
+
+    // Alle Einträge geprüft (nur für die Zählung in den Einstellungen)
+    const loadAds = () => Object.entries(loadRawAds())
+        .map(([id, v]) => (/^\d{1,15}$/.test(id) ? cleanEntry(v) : null)).filter(Boolean);
 
     function loadSettings() {
         const s = { ...CONFIG.defaultSettings };
@@ -189,9 +192,22 @@
         return s;
     }
 
-    let ads = loadAds();
+    let ads = loadRawAds(); // ungeprüft, lesen über getAd()
     let settings = loadSettings();
     const dirty = new Set(); // geänderte Anzeigen, noch nicht gespeichert
+    const checked = new WeakSet(); // schon geprüfte Einträge aus ads
+
+    // Eintrag einer Anzeige, beim ersten Zugriff geprüft; null, wenn es keinen brauchbaren gibt
+    function getAd(adId) {
+        const raw = ads[adId];
+        if (!raw || checked.has(raw)) return raw || null;
+        const e = cleanEntry(raw);
+        if (e) {
+            checked.add(e);
+            ads[adId] = e;
+        }
+        return e;
+    }
 
     // Preisverlauf: sortiert, aufeinanderfolgende gleiche Preise zusammengefasst, gekürzt
     function tidyHistory(list) {
@@ -214,18 +230,22 @@
     // Vor dem Speichern mit dem gespeicherten Stand zusammenführen, damit parallel offene Tabs
     // nichts überschreiben
     function mergeWithStored() {
-        const stored = loadAds();
-        dirty.forEach(id => { stored[id] = mergeEntry(stored[id], ads[id]); });
+        const stored = loadRawAds();
+        dirty.forEach(id => { stored[id] = mergeEntry(cleanEntry(stored[id]), getAd(id)); });
         return stored;
     }
 
-    function prune(map, max, age) {
+    // Kürzt map auf max Einträge, sobald mehr als max + slack da sind
+    function prune(map, max, age, slack = 0) {
         const keys = Object.keys(map);
-        if (keys.length <= max) return;
+        if (keys.length <= max + slack) return;
         keys.sort((a, b) => age(map[a]) - age(map[b]))
             .slice(0, keys.length - max)
             .forEach(k => { delete map[k]; });
     }
+
+    // Zuletzt aufgetaucht; beschädigte Einträge zählen als älteste
+    const adAge = (e) => (isObj(e) ? num(e.l) || num(e.o) || num(e.f) : 0);
 
     let flushTimer = null;
 
@@ -234,7 +254,7 @@
         flushTimer = null;
         if (!dirty.size) return;
         const merged = mergeWithStored();
-        prune(merged, CONFIG.adsMax, e => e.l || e.o || e.f || 0);
+        prune(merged, CONFIG.adsMax, adAge, CONFIG.adsSlack);
         dirty.clear();
         ads = merged;
         save(CONFIG.keys.ads, merged);
@@ -244,7 +264,14 @@
         if (dirty.size && !flushTimer) flushTimer = setTimeout(flush, CONFIG.flushDelayMs);
     }
 
-    const entry = (adId) => ads[adId] || (ads[adId] = { p: [] });
+    function entry(adId) {
+        const known = getAd(adId);
+        if (known) return known;
+        const e = { p: [] };
+        checked.add(e);
+        ads[adId] = e;
+        return e;
+    }
 
     // Preis beobachten: nur Änderungen landen im Verlauf
     function observe(adId, priceText) {
@@ -419,7 +446,7 @@
     function openPopover(adId, title, btn) {
         if (pop && pop.btn === btn) { closePopover(); return; }
         closePopover();
-        const e = ads[adId];
+        const e = getAd(adId);
         if (!e) return;
         const root = el('div', { className: 'kps-ui kps-pop', role: 'dialog', 'aria-label': 'Preisverlauf' });
         const onKey = (ev) => { if (ev.key === 'Escape') { ev.stopPropagation(); closePopover(); } };
@@ -573,7 +600,7 @@
             else markSeen(info.adId);
         }
 
-        const e = ads[info.adId];
+        const e = getAd(info.adId);
         const v = viewState(e);
         const sig = JSON.stringify([v, e && e.f, e && e.o]);
         const box = card.querySelector('.kps-badges');
@@ -643,7 +670,8 @@
     function runDetail() {
         const adId = getAdIdFromUrl(window.location.href);
         if (!adId) return;
-        const before = ads[adId] ? { ...ads[adId] } : null;
+        const known = getAd(adId);
+        const before = known ? { ...known } : null;
         const e = entry(adId);
         const now = Date.now();
         if (!e.f) e.f = now;
@@ -656,7 +684,7 @@
         let reinserts = 0;
 
         const render = () => {
-            const cur = ads[adId];
+            const cur = getAd(adId);
             if (!cur) return null;
             const lines = [];
             if (cur.p.length > 1) {
@@ -708,7 +736,7 @@
     }
 
     KS.addSettings('preisverlauf', () => {
-        const all = Object.values(loadAds());
+        const all = loadAds();
         const changed = all.filter(e => e.p.length > 1).length;
         const status = el('span', { className: 'ks-spacer ks-muted' },
             `${all.length} Anzeige${all.length === 1 ? '' : 'n'} im Verlauf, davon ${changed} mit Preisänderung.`);
@@ -733,7 +761,7 @@
                         status.textContent = 'Verlauf gelöscht.';
                         ev.target.disabled = true;
                     } }, 'Verlauf löschen')),
-            el('p', { className: 'ks-hint' }, `Es werden höchstens ${CONFIG.adsMax.toLocaleString('de-DE')} Anzeigen gemerkt; `
+            el('p', { className: 'ks-hint' }, `Es werden höchstens ${(CONFIG.adsMax + CONFIG.adsSlack).toLocaleString('de-DE')} Anzeigen gemerkt; `
                 + 'die am längsten nicht mehr gesehenen fallen zuerst heraus. Kleinanzeigen bekommt davon nichts mit.'),
         ];
     });

@@ -6,7 +6,7 @@
 
 **Alles in einem Userscript für Kleinanzeigen.de: Preisverlauf, neue und schon gesehene Anzeigen, gespeicherte Suchen, Melden aus der Übersicht und eine eigene Blockliste.**
 
-[![Version](https://img.shields.io/badge/version-0.2.4-blue?style=flat-square)](https://github.com/RainbowLabsInc/Kleinanzeigen.de_Superscript/raw/main/superscript.user.js)
+[![Version](https://img.shields.io/badge/version-0.2.5-blue?style=flat-square)](https://github.com/RainbowLabsInc/Kleinanzeigen.de_Superscript/raw/main/superscript.user.js)
 [![Plattform](https://img.shields.io/badge/plattform-Kleinanzeigen.de-green?style=flat-square)](https://www.kleinanzeigen.de)
 [![Userscript](https://img.shields.io/badge/Tampermonkey-Violentmonkey-black?style=flat-square&logo=tampermonkey)](#%EF%B8%8F-installation)
 [![License](https://img.shields.io/badge/license-MIT-green?style=flat-square)](LICENSE)
@@ -143,7 +143,7 @@ Melden und Blockliste bedienst du wie gewohnt über ihre Buttons neben dem Preis
 | „Neu“ und Besuche | Eine Suche wird an ihrer Adresse ohne Seitenzahl erkannt (`/s-seite:2/…`, `/…/seite:2/…`, `?pageNum=2`). Ein Besuch gilt pro Tab und endet nach 30 Minuten ohne Seitenaufruf. Seite 2, 3 … und Neuladen gehören zum selben Besuch. „Neu“ ist, was vor diesem Besuch noch nie gesehen wurde, sofern du die Suche schon einmal besucht hast. |
 | Anzeigenseite (`/s-anzeige/…`) | Öffnen und Preis werden gemerkt (`#viewad-price`, sonst reiner Preistext nahe der Überschrift, nicht in verlinkten Empfehlungen). Darunter steht der Verlauf. |
 | Mehrere Tabs | Vor dem Speichern wird mit dem gespeicherten Stand zusammengeführt. Änderungen aus anderen Tabs werden übernommen. |
-| Speicher | Im Speicher des Userscript-Managers (`GM_setValue`): `kps-ads`, `kps-searches`, `kps-settings`. Höchstens 20.000 Anzeigen; die am längsten nicht mehr gesehenen fallen zuerst heraus. |
+| Speicher | Im Speicher des Userscript-Managers (`GM_setValue`): `kps-ads`, `kps-searches`, `kps-settings`. Höchstens 21.000 Anzeigen; wird es mehr, wird auf 20.000 gekürzt, die am längsten nicht mehr gesehenen fallen zuerst heraus. Beim Speichern werden nur die geänderten Einträge geprüft und zusammengeführt. |
 | Gespeicherte Suchen | Gespeichert werden Name und Adresse (ohne Seitenzahl, höchstens 50 Suchen) in `kss-searches`. Beim Besuch einer gespeicherten Suche merkt sich das Script die Anzeigen-Nummern der Liste (höchstens 300 pro Suche). |
 | Zähler „neu“ (wenn eingeschaltet) | Vier Sekunden nach dem Seitenaufruf, nur im sichtbaren Tab: erste Ergebnisseite der fälligen Suchen laden (`fetch`, wie beim normalen Öffnen), nacheinander mit 1,5 s Pause. Gezählt wird, was nicht in den gemerkten Nummern steht, nicht in `kps-ads` als gesehen und nicht in der Blockliste. Eine Prüfung wird vorher im Speicher vermerkt, damit parallele Tabs dieselbe Suche nicht doppelt laden. |
 
@@ -160,6 +160,7 @@ src/meta.js                ==UserScript==-Kopf
 src/core.js                Kern: Module an/aus, Einstellungen, gemeinsame Helfer (KS)
 src/preisverlauf.js        Modul „Preisverlauf & Gesehen“
 src/suchen.js              Modul „Gespeicherte Suchen“
+tools/messung-speichern.js Messung: wie lange das Speichern des Preisverlaufs blockiert
 vendor/anzeige-melden.user.js      Kopie von Kleinanzeigen.de_Anzeige_melden/script.user.js
 vendor/nutzer-ausblenden.user.js   Kopie von Kleinanzeigen.de-User_ausblenden/script.user.js
 ```
@@ -168,6 +169,7 @@ vendor/nutzer-ausblenden.user.js   Kopie von Kleinanzeigen.de-User_ausblenden/sc
 node build.js           # superscript.user.js bauen
 node build.js --sync    # vorher die aktuellen Einzel-Scripts von GitHub nach vendor/ holen
 node build.js --check   # prüfen, ob superscript.user.js zum Quellstand passt
+node tools/messung-speichern.js   # Speicherdauer messen (Vergleich mit alter Fassung: siehe Dateikopf)
 ```
 
 Die Einzel-Scripts bleiben eigene Projekte und werden dort weiterentwickelt. Für das Superscript werden sie unverändert übernommen: `build.js` entfernt nur ihren `==UserScript==`-Kopf und startet sie über `KS.module(…)`. Nach einem Update eines Einzel-Scripts reicht `node build.js --sync`, dann die Version in `build.js` erhöhen und committen. Benötigt Node 18 oder neuer, keine weiteren Abhängigkeiten.
@@ -195,6 +197,7 @@ Kleinanzeigen ändert sein Frontend regelmäßig. Funktioniert etwas nicht, hilf
 
 | Version | Änderungen |
 |---|---|
+| **0.2.5** | Preisverlauf speichert schneller: Bei 20.000 gemerkten Anzeigen blockiert das Speichern die Seite nur noch etwa halb so lange. Es werden nur noch die geänderten Einträge geprüft, und aussortiert wird erst ab 21.000 Anzeigen (dann auf 20.000) |
 | **0.2.4** | „Anzeige melden“ 0.4.6 und „Nutzer ausblenden“ 0.3.5 übernommen (Fehlerbehebungen, u. a. „null“ in der Vorschau beim Zusammenführen, Abo-Einträge bei „Alle freigeben“ und „Liste ersetzen“, zuletzt benutzter Baustein). Gespeicherte Suchen: Buttons „Speichern“ und „OK“ waren schwarz auf schwarz; ein angefangener Name beim Umbenennen bzw. Speichern geht beim Neuzeichnen der Sidebar nicht mehr verloren |
 | **0.2.3** | „Anzeige melden“ 0.4.5 und „Nutzer ausblenden“ 0.3.4 übernommen: Buttons auch an Anzeigen mit „VB“ ohne Betrag oder ohne Preisangabe; Preisverlauf erfasst „VB“; Reiter „★ Suchen“ zeigte ohne neue Anzeigen „null“ |
 | **0.2.2** | „Anzeige melden“ 0.4.4 und „Nutzer ausblenden“ 0.3.3 übernommen: Melden-Button auch auf der Startseite (fehlte dort), kommt nach einem Neuaufbau der Seite zurück; „Blockieren“ auf der Anzeigenseite kompakt und rot abgesetzt |
