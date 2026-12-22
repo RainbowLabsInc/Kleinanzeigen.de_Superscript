@@ -15,7 +15,7 @@
 const fs = require('fs');
 const path = require('path');
 
-const VERSION = '0.2.5';
+const VERSION = '0.3.0';
 const OUT = 'superscript.user.js';
 const REPO = 'https://github.com/RainbowLabsInc/Kleinanzeigen.de_Superscript';
 
@@ -45,10 +45,22 @@ const MODULES = [
         description: 'Preisänderungen, „Neu“ seit dem letzten Besuch einer Suche und schon gesehene Anzeigen markieren.',
     },
     {
+        id: 'stichwort',
+        file: 'src/stichwortfilter.js',
+        label: 'Stichwortfilter',
+        description: 'Anzeigen in Suchergebnissen ausblenden, deren Titel oder Kurzbeschreibung eins deiner Stichwörter enthält.',
+    },
+    {
         id: 'suchen',
         file: 'src/suchen.js',
         label: 'Gespeicherte Suchen',
         description: 'Sidebar mit eigenen, benannten Suchen zum schnellen Umschalten, optional mit Zähler für neue Anzeigen.',
+    },
+    {
+        id: 'uebertragen',
+        file: 'src/uebertragen.js',
+        label: 'Export & Import',
+        description: 'Preisverlauf, gespeicherte Suchen und Stichwörter als Datei sichern und auf einem anderen Rechner zusammenführen.',
     },
 ];
 

@@ -1,11 +1,11 @@
 // ==UserScript==
 // @name          Kleinanzeigen - Superscript
 // @namespace     https://github.com/RainbowLabsInc/Kleinanzeigen.de_Superscript
-// @description   Alles in einem für Kleinanzeigen.de: Preisverlauf, neue und schon gesehene Anzeigen markieren, gespeicherte Suchen in einer Sidebar, Anzeigen direkt aus der Übersicht melden, Anbieter blockieren und ausblenden. Jedes Modul einzeln abschaltbar.
+// @description   Alles in einem für Kleinanzeigen.de: Preisverlauf, neue und schon gesehene Anzeigen markieren, gespeicherte Suchen in einer Sidebar, Anzeigen nach Stichwörtern ausblenden, Anzeigen direkt aus der Übersicht melden, Anbieter blockieren und ausblenden. Jedes Modul einzeln abschaltbar.
 // @author        RainbowlabsInc
 // @copyright     2026, RainbowlabsInc
 // @license       MIT
-// @version       0.2.5
+// @version       0.3.0
 // @icon          https://github.com/RainbowLabsInc/Kleinanzeigen.de_Superscript/raw/main/assets/icon48.png
 // @homepage      https://github.com/RainbowLabsInc/Kleinanzeigen.de_Superscript
 // @updateURL     https://github.com/RainbowLabsInc/Kleinanzeigen.de_Superscript/raw/main/superscript.user.js
@@ -35,7 +35,9 @@
  *   - Anzeige melden ......... unverändert aus vendor/anzeige-melden.user.js
  *   - Nutzer ausblenden ...... unverändert aus vendor/nutzer-ausblenden.user.js
  *   - Preisverlauf & Gesehen . src/preisverlauf.js (nur im Superscript)
+ *   - Stichwortfilter ........ src/stichwortfilter.js (nur im Superscript)
  *   - Gespeicherte Suchen .... src/suchen.js (nur im Superscript)
+ *   - Export & Import ........ src/uebertragen.js (nur im Superscript)
  *
  * Die beiden übernommenen Scripts gibt es weiterhin einzeln. Ist eins davon zusätzlich
  * installiert, arbeitet pro Modul nur die zuerst gestartete Kopie, die andere bleibt still.
@@ -47,7 +49,7 @@
 (function () {
     'use strict';
 
-    const VERSION = '0.2.5';
+    const VERSION = '0.3.0';
 
     // Läuft auf der Startseite und auf Seiten unter /s-… (siehe @match).
     // Nur auf kleinanzeigen.de laufen – zusätzlich zu @match, falls der Script-Manager
@@ -177,6 +179,10 @@
 
         const addSettings = (id, render) => { sections[id] = render; };
 
+        // Daten eines Moduls für Export und Import anmelden, siehe src/uebertragen.js
+        const transfers = {};      // <Modul-ID> -> { label, export, plan }
+        const addTransfer = (id, handler) => { transfers[id] = handler; };
+
         // --- Styles
 
         const styleEl = document.createElement('style');
@@ -217,6 +223,7 @@
             .ks-status[data-status="external"], .ks-status[data-status="error"] { color: #8a4b00; }
             .ks-note { margin: 0; padding: 8px 10px; border-radius: 8px; background: #f2f1ee; font-size: 13px; }
             .ks-note[data-kind="ok"] { background: #edf7ee; color: #1f5e23; }
+            .ks-note[data-kind="error"] { background: #fff4e5; color: #8a4b00; }
             .ks-action {
                 padding: 7px 14px; border-radius: 999px; border: 1px solid #c9c7c2; background: #fff;
                 font-weight: 600; cursor: pointer; white-space: nowrap;
@@ -239,7 +246,8 @@
             panel = null;
         }
 
-        function openSettings() {
+        // sectionId: Abschnitt eines Moduls, zu dem gleich gescrollt wird
+        function openSettings(sectionId) {
             closeSettings();
             ensureStyles();
             const box = el('div', { className: 'ks-panel', role: 'dialog', 'aria-modal': 'true', 'aria-label': 'Superscript-Einstellungen' });
@@ -250,8 +258,10 @@
             panel = { overlay, box, changed: false, cleanup: () => document.removeEventListener('keydown', onKey, true) };
             document.body.appendChild(overlay);
             renderSettings();
-            const first = box.querySelector('input');
-            if (first) first.focus();
+            const section = typeof sectionId === 'string' ? box.querySelector(`[data-section="${sectionId}"]`) : null;
+            if (section) section.scrollIntoView({ block: 'center' });
+            const first = (section || box).querySelector('input');
+            if (first) first.focus({ preventScroll: !!section });
         }
 
         const statusText = {
@@ -279,7 +289,7 @@
 
             const moduleSections = modules
                 .filter(m => m.status === 'on' && sections[m.id])
-                .map(m => el('section', { className: 'ks-section' }, sections[m.id]()));
+                .map(m => el('section', { className: 'ks-section', dataset: { section: m.id } }, sections[m.id]()));
 
             box.replaceChildren(
                 el('div', { className: 'ks-head' },
@@ -301,10 +311,18 @@
         }
 
         if (typeof GM_registerMenuCommand === 'function') {
-            GM_registerMenuCommand('Superscript: Einstellungen', openSettings);
+            GM_registerMenuCommand('Superscript: Einstellungen', () => openSettings());
         }
 
-        return { VERSION, isObj, load, save, onRemoteChange, el, checkbox, radio, searchKey, module, addSettings, openSettings };
+        // Anzeigen-Nummern, die der Stichwortfilter in doc ausblenden würde; ersetzt src/stichwortfilter.js
+        const filteredAdIds = () => new Set();
+
+        // Zeitstempel aus einer importierten Datei: nur Zahlen, nicht aus der Zukunft (ein Tag Luft
+        // für falsch gehende Uhren). Sonst bliebe ein Eintrag für immer der „neueste“.
+        const importTime = (v) => (typeof v === 'number' && Number.isFinite(v) && v > 0 && v < Date.now() + 24 * 60 * 60 * 1000 ? v : 0);
+
+        return { VERSION, isObj, load, save, onRemoteChange, el, checkbox, radio, searchKey, module, addSettings, openSettings,
+            transfers, addTransfer, importTime, filteredAdIds };
     })();
 
     // ------------------------------------------------------------------
@@ -3348,10 +3366,10 @@ KS.module("blockliste", {"label":"Nutzer ausblenden","version":"0.3.5","descript
 });
 
 // ========================================================================
-// Modul „Preisverlauf & Gesehen“ 0.2.5: src/preisverlauf.js
+// Modul „Preisverlauf & Gesehen“ 0.3.0: src/preisverlauf.js
 // Nur im Superscript
 // ========================================================================
-KS.module("preisverlauf", {"label":"Preisverlauf & Gesehen","version":"0.2.5","description":"Preisänderungen, „Neu“ seit dem letzten Besuch einer Suche und schon gesehene Anzeigen markieren."}, function () {
+KS.module("preisverlauf", {"label":"Preisverlauf & Gesehen","version":"0.3.0","description":"Preisänderungen, „Neu“ seit dem letzten Besuch einer Suche und schon gesehene Anzeigen markieren."}, function () {
 /*
  * Modul: Preisverlauf & Gesehen
  * -----------------------------
@@ -3407,7 +3425,7 @@ KS.module("preisverlauf", {"label":"Preisverlauf & Gesehen","version":"0.2.5","d
         // Preis auf der Anzeigenseite (Stand 10/2026, Rückfall: reiner Preistext nahe der Überschrift)
         detailPriceSelectors: ['#viewad-price'],
         // Bedienelemente anderer Module, die beim Lesen des Preises ignoriert werden
-        foreignUi: '.kps-ui, .klm-wrap, .klm-menu, .kua-ui',
+        foreignUi: '.kps-ui, .klm-wrap, .klm-menu, .kua-ui, .ksw-ui',
     };
 
     const { el, load, save, isObj } = KS;
@@ -3933,8 +3951,9 @@ KS.module("preisverlauf", {"label":"Preisverlauf & Gesehen","version":"0.2.5","d
         entries.forEach(en => {
             if (!en.isIntersecting) return;
             const card = en.target;
-            // Eingeklappte Anzeigen blockierter Anbieter zählen nicht als gesehen
-            if (card.dataset.kuaState === 'collapsed' || card.closest('[data-kua-hidden]')) return;
+            // Eingeklappte Anzeigen (blockierter Anbieter, Stichwort) zählen nicht als gesehen
+            if (card.dataset.kuaState === 'collapsed' || card.dataset.kswState === 'collapsed') return;
+            if (card.closest('[data-kua-hidden], [data-ksw-hidden]')) return;
             seenObserver.unobserve(card);
             if (card.dataset.kpsAdid) markSeen(card.dataset.kpsAdid);
         });
@@ -4121,6 +4140,78 @@ KS.module("preisverlauf", {"label":"Preisverlauf & Gesehen","version":"0.2.5","d
     });
 
     // ------------------------------------------------------------------
+    // Export und Import (siehe src/uebertragen.js)
+    // ------------------------------------------------------------------
+
+    const loadVisits = () => {
+        const raw = load(CONFIG.keys.searches, {});
+        return isObj(raw) ? raw : {};
+    };
+
+    // Eintrag aus einer Datei: nur plausible Zeiten und echte Preistexte, sonst null
+    function importEntry(raw) {
+        if (!isObj(raw)) return null;
+        const t = KS.importTime;
+        const e = cleanEntry({
+            f: t(raw.f), l: t(raw.l), o: t(raw.o),
+            p: (Array.isArray(raw.p) ? raw.p : []).filter(x => Array.isArray(x) && t(x[0]) && typeof x[1] === 'string' && isPriceOnly(x[1])),
+        });
+        e.p = tidyHistory(e.p);
+        return e.f || e.l || e.o || e.p.length ? e : null;
+    }
+
+    // Führt die Daten einer Datei mit dem gespeicherten Stand zusammen, ohne zu speichern
+    function mergeImport(data) {
+        const map = loadRawAds();
+        const visits = loadVisits();
+        const r = { map, visits, added: 0, existing: 0, invalid: 0, full: 0 };
+        for (const [id, raw] of Object.entries(data.ads)) {
+            const e = /^\d{1,15}$/.test(id) ? importEntry(raw) : null;
+            if (!e) { r.invalid++; continue; }
+            if (map[id]) r.existing++; else r.added++;
+            map[id] = mergeEntry(cleanEntry(map[id]), e);
+        }
+        const total = Object.keys(map).length;
+        prune(map, CONFIG.adsMax, adAge, CONFIG.adsSlack);
+        r.full = total - Object.keys(map).length;
+        for (const [key, raw] of Object.entries(isObj(data.visits) ? data.visits : {})) {
+            const ts = KS.importTime(raw);
+            if (ts && key.startsWith('/s-') && key.length <= 1000) visits[key] = Math.max(num(visits[key]), ts);
+        }
+        prune(visits, CONFIG.searchesMax, ts => num(ts));
+        return r;
+    }
+
+    KS.addTransfer('preisverlauf', {
+        label: 'Anzeigen im Preisverlauf',
+        export: () => {
+            flush();
+            const all = {};
+            Object.entries(loadRawAds()).forEach(([id, v]) => {
+                const e = /^\d{1,15}$/.test(id) ? cleanEntry(v) : null;
+                if (e) all[id] = e;
+            });
+            return { count: Object.keys(all).length, data: { ads: all, visits: loadVisits() } };
+        },
+        plan: (data) => {
+            if (!isObj(data) || !isObj(data.ads)) return null;
+            flush();
+            const { added, existing, invalid, full } = mergeImport(data);
+            return {
+                added, existing, invalid, full,
+                apply: () => {
+                    flush();
+                    const { map, visits } = mergeImport(data);
+                    if (!save(CONFIG.keys.ads, map)) return false;
+                    save(CONFIG.keys.searches, visits);
+                    reloadState(false);
+                    return true;
+                },
+            };
+        },
+    });
+
+    // ------------------------------------------------------------------
     // Start
     // ------------------------------------------------------------------
 
@@ -4138,10 +4229,441 @@ KS.module("preisverlauf", {"label":"Preisverlauf & Gesehen","version":"0.2.5","d
 });
 
 // ========================================================================
-// Modul „Gespeicherte Suchen“ 0.2.5: src/suchen.js
+// Modul „Stichwortfilter“ 0.3.0: src/stichwortfilter.js
 // Nur im Superscript
 // ========================================================================
-KS.module("suchen", {"label":"Gespeicherte Suchen","version":"0.2.5","description":"Sidebar mit eigenen, benannten Suchen zum schnellen Umschalten, optional mit Zähler für neue Anzeigen."}, function () {
+KS.module("stichwort", {"label":"Stichwortfilter","version":"0.3.0","description":"Anzeigen in Suchergebnissen ausblenden, deren Titel oder Kurzbeschreibung eins deiner Stichwörter enthält."}, function () {
+/*
+ * Modul: Stichwortfilter
+ * ----------------------
+ * Blendet Anzeigen in Suchergebnissen und Bestandslisten (/s-…) aus, deren Titel oder
+ * Kurzbeschreibung eins deiner Stichwörter enthält. Es stellt dafür keine Anfragen, sondern
+ * liest nur, was ohnehin in der Liste steht.
+ *
+ * Schreibweise der Stichwörter (Groß-/Kleinschreibung egal):
+ *   defekt     am Wortanfang: „defekt“, „Defekter“, aber nicht „Displaydefekt“
+ *   *defekt    überall, auch mitten im Wort: „Displaydefekt“
+ *   "rad"      nur als ganzes Wort: „Rad“, aber nicht „Radio“
+ *   suche nach mehrere Wörter müssen genau so hintereinander stehen
+ *
+ * Die Stichwörter verwaltest du in den Superscript-Einstellungen. Auf der Startseite und auf
+ * der Anzeigenseite blendet das Modul nichts aus.
+ */
+
+(function () {
+    'use strict';
+
+    const CONFIG = {
+        keys: {
+            words: 'ksw-words',         // ['defekt', '*bastler', '"rad"', ...]
+            settings: 'ksw-settings',
+        },
+        defaultSettings: {
+            mode: 'collapse',           // 'collapse' = Hinweiszeile, 'hide' = ganz ausblenden
+            titleOnly: false,           // nur den Titel prüfen, nicht die Kurzbeschreibung
+        },
+        max: 200,
+        wordMin: 2,                     // ohne * und Anführungszeichen; ein Buchstabe träfe fast alles
+        wordMax: 60,
+        // Kurzbeschreibung einer Karte (Rückfall: alle Absätze), Stand 10/2026
+        descriptionSelectors: ['.aditem-main--middle--description'],
+        // Bedienelemente der Module, die nicht zum Text der Anzeige gehören
+        foreignUi: '.ksw-ui, .kps-ui, .klm-wrap, .klm-menu, .kua-ui',
+    };
+
+    const { el, load, save, isObj } = KS;
+
+    const path = window.location.pathname;
+    const isListPage = path.startsWith('/s-') && !path.startsWith('/s-anzeige/');
+
+    // ------------------------------------------------------------------
+    // Stichwörter
+    // ------------------------------------------------------------------
+
+    const normText = (v) => String(v || '').normalize('NFC').toLowerCase();
+
+    // '"Rad"' -> { core: 'rad', exact: true }, '*rad' -> { core: 'rad', anywhere: true }
+    function parseWord(word) {
+        const t = normText(word).trim();
+        const quoted = t.match(/^["„“”»«](.+)["“”„«»]$/);
+        if (quoted) return { core: quoted[1].trim(), exact: true, anywhere: false };
+        return { core: t.replace(/^\*+|\*+$/g, '').trim(), exact: false, anywhere: t.startsWith('*') };
+    }
+
+    // Einheitliche Schreibweise, sonst null (zu kurz, zu lang, kein Text)
+    function cleanWord(raw) {
+        if (typeof raw !== 'string') return null;
+        const text = raw.normalize('NFC').replace(/\s+/g, ' ').trim();
+        const p = parseWord(text);
+        if (text.length > CONFIG.wordMax || p.core.length < CONFIG.wordMin || !/[\p{L}\p{N}]/u.test(p.core)) return null;
+        const inner = p.exact ? text.slice(1, -1).trim() : text.replace(/^\*+|\*+$/g, '').trim();
+        return p.exact ? `"${inner}"` : (p.anywhere ? '*' : '') + inner;
+    }
+
+    // Hängt neue Stichwörter an. Vorhandene bleiben, Groß-/Kleinschreibung zählt nicht als Unterschied.
+    function mergeWords(current, incoming) {
+        const words = current.slice();
+        const have = new Set(words.map(normText));
+        const out = { words, added: 0, existing: 0, invalid: 0, full: 0 };
+        incoming.forEach(raw => {
+            const w = cleanWord(raw);
+            if (!w) out.invalid++;
+            else if (have.has(normText(w))) out.existing++;
+            else if (words.length >= CONFIG.max) out.full++;
+            else { words.push(w); have.add(normText(w)); out.added++; }
+        });
+        return out;
+    }
+
+    function loadWords() {
+        const raw = load(CONFIG.keys.words, []);
+        return Array.isArray(raw) ? mergeWords([], raw).words : [];
+    }
+
+    function loadSettings() {
+        const s = { ...CONFIG.defaultSettings };
+        const raw = load(CONFIG.keys.settings, {});
+        if (isObj(raw)) {
+            if (['collapse', 'hide'].includes(raw.mode)) s.mode = raw.mode;
+            if (typeof raw.titleOnly === 'boolean') s.titleOnly = raw.titleOnly;
+        }
+        return s;
+    }
+
+    function matcherOf(word) {
+        const p = parseWord(word);
+        const core = p.core.replace(/[.*+?^${}()|[\]\\]/g, '\\$&').replace(/\s+/g, '\\s+');
+        return {
+            word,
+            re: new RegExp((p.anywhere ? '' : '(?<![\\p{L}\\p{N}])') + core + (p.exact ? '(?![\\p{L}\\p{N}])' : ''), 'u'),
+        };
+    }
+
+    let words = [];
+    let matchers = [];
+    let settings = loadSettings();
+
+    function useWords(list) {
+        words = list;
+        matchers = list.map(matcherOf);
+    }
+    useWords(loadWords());
+
+    // ------------------------------------------------------------------
+    // Karten lesen (gleiche Logik wie in "Preisverlauf & Gesehen")
+    // ------------------------------------------------------------------
+
+    function getAdIdFromUrl(url) {
+        // /s-anzeige/<slug>/<adId>-<kategorie>-<ort>
+        const m = String(url || '').match(/\/s-anzeige\/[^/]+\/(\d+)/);
+        return m ? m[1] : null;
+    }
+
+    const adIdOfLink = (a) => getAdIdFromUrl(a.getAttribute('href'));
+
+    const containsOnlyAd = (node, adId) => Array.from(node.querySelectorAll('a[href*="/s-anzeige/"]')).every(a => adIdOfLink(a) === adId);
+
+    // Alle Karten eines Dokuments: Map Karte -> Anzeigen-Nummer
+    function findAdCards(doc) {
+        const cards = new Map();
+        doc.querySelectorAll('article.aditem[data-adid]').forEach(c => cards.set(c, c.dataset.adid));
+        doc.querySelectorAll('a[href*="/s-anzeige/"]').forEach(link => {
+            if (link.closest(`${CONFIG.foreignUi}, article.aditem[data-adid]`)) return;
+            const adId = adIdOfLink(link);
+            if (!adId) return;
+            let card = null;
+            let node = link.parentElement;
+            while (node && node !== doc.body && containsOnlyAd(node, adId)) {
+                card = node;
+                node = node.parentElement;
+            }
+            if (card) cards.set(card, adId);
+        });
+        return cards;
+    }
+
+    function readCard(card) {
+        const own = (n) => !n.closest(CONFIG.foreignUi);
+        const titleEl = Array.from(card.querySelectorAll('h2, h3, .text-module-begin a, .ellipsis')).find(own)
+            || Array.from(card.querySelectorAll('a[href*="/s-anzeige/"]')).find(a => own(a) && a.textContent.trim());
+        const title = titleEl ? titleEl.textContent.replace(/\s+/g, ' ').trim() : '';
+        let parts = [];
+        for (const sel of CONFIG.descriptionSelectors) {
+            parts = Array.from(card.querySelectorAll(sel));
+            if (parts.length) break;
+        }
+        if (!parts.length) parts = Array.from(card.querySelectorAll('p')).filter(own);
+        return { title, description: parts.map(p => p.textContent).join('\n') };
+    }
+
+    // Erstes passendes Stichwort einer Karte oder null
+    function matchCard(info) {
+        // Trennzeichen dazwischen: Titelende und Textanfang sind keine Wortgruppe
+        const text = normText(settings.titleOnly ? info.title : `${info.title}\n|\n${info.description}`);
+        const hit = matchers.find(m => m.re.test(text));
+        return hit ? hit.word : null;
+    }
+
+    // Für den Zähler der gespeicherten Suchen: Anzeigen-Nummern, die der Filter ausblenden würde
+    KS.filteredAdIds = (doc) => {
+        const out = new Set();
+        if (matchers.length) findAdCards(doc).forEach((adId, card) => { if (matchCard(readCard(card))) out.add(adId); });
+        return out;
+    };
+
+    // ------------------------------------------------------------------
+    // Styles
+    // ------------------------------------------------------------------
+
+    // Klappt auch die Blockliste die Karte ein, gilt deren Hinweiszeile; sonst wäre die Karte leer
+    const styleEl = document.createElement('style');
+    styleEl.textContent = `
+        [data-ksw-hidden] { display: none !important; }
+        [data-ksw-state="collapsed"]:not([data-kua-state="collapsed"]) > :not(.ksw-note) { display: none !important; }
+        [data-ksw-state="collapsed"] { min-height: 0 !important; height: auto !important; }
+        .ksw-note {
+            display: flex; align-items: center; flex-wrap: wrap; gap: 6px 10px;
+            padding: 8px 12px; margin: 0; border: 1px dashed #c9c7c2; border-radius: 8px;
+            background: #f7f6f3; color: #555; font-size: 13px; line-height: 1.4; text-align: left;
+        }
+        .ksw-note[data-kind="revealed"] { border-style: solid; margin-bottom: 6px; }
+        .ksw-note-text { flex: 1 1 200px; min-width: 0; }
+        .ksw-note button {
+            padding: 2px 10px; border-radius: 999px; border: 1px solid #c9c7c2; background: #fff;
+            color: #1e1e1e; font: inherit; font-size: 12px; font-weight: 600; cursor: pointer;
+        }
+        .ksw-note button:hover, .ksw-note button:focus-visible { border-color: #1e1e1e; outline: none; }
+        /* Unten links über dem Button „Blockliste“ */
+        .ksw-pill {
+            position: fixed; left: 16px; bottom: 56px; z-index: 2147482500;
+            padding: 6px 12px; border-radius: 999px; border: 1px solid #d0d0cc;
+            background: #fff; color: #1e1e1e; font: inherit; font-size: 13px; font-weight: 600;
+            box-shadow: 0 4px 14px rgba(0,0,0,.15); cursor: pointer;
+        }
+        .ksw-pill:hover, .ksw-pill:focus-visible { border-color: #1e1e1e; outline: none; }
+
+        .ksw-manage { display: grid; gap: 8px; }
+        .ksw-input { flex: 1; min-width: 0; padding: 6px 10px; border: 1px solid #c9c7c2; border-radius: 8px; background: #fff; }
+        .ksw-input:focus { outline: 2px solid #1e1e1e; outline-offset: -1px; }
+        .ksw-words { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+        .ksw-word {
+            display: inline-flex; align-items: center; gap: 2px; max-width: 100%; padding: 2px 2px 2px 10px;
+            border: 1px solid #d0d0cc; border-radius: 999px; background: #f7f6f3; font-size: 13px;
+        }
+        .ksw-word span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+        .ksw-word button {
+            flex: none; width: 24px; height: 24px; padding: 0; border: 0; border-radius: 999px;
+            background: transparent; cursor: pointer; line-height: 1;
+        }
+        .ksw-word button:hover, .ksw-word button:focus-visible { background: #e3e1dc; outline: none; }
+    `;
+    const ensureStyles = () => { if (!styleEl.isConnected) (document.head || document.documentElement).appendChild(styleEl); };
+
+    // ------------------------------------------------------------------
+    // Liste filtern
+    // ------------------------------------------------------------------
+
+    const revealed = new Set(); // in diesem Seitenaufruf vorübergehend eingeblendete Anzeigen
+    let hiddenCount = 0;
+    let pill = null;
+
+    // Beim Ganz-Ausblenden auch das umgebende <li> ausblenden, sonst bleiben Lücken
+    function hideTarget(card, adId) {
+        const li = card.parentElement && card.parentElement.closest('li');
+        return li && containsOnlyAd(li, adId) ? li : card;
+    }
+
+    // Klicks in komplett verlinkten Karten dürfen nicht zur Anzeige navigieren
+    function noteBar(kind, text, actions) {
+        const bar = el('div', { className: 'ksw-ui ksw-note', dataset: { kind } },
+            el('span', { className: 'ksw-note-text' }, text),
+            actions.map(([label, onclick]) => el('button', { type: 'button', onclick }, label)));
+        ['mousedown', 'mouseup', 'pointerdown', 'pointerup'].forEach(t => bar.addEventListener(t, e => e.stopPropagation()));
+        bar.addEventListener('click', e => { e.preventDefault(); e.stopPropagation(); });
+        return bar;
+    }
+
+    const openWords = () => KS.openSettings('stichwort');
+
+    function applyCard(card, adId) {
+        const info = readCard(card);
+        const word = matchCard(info);
+        const mode = !word ? 'visible' : revealed.has(adId) ? 'revealed' : settings.mode === 'hide' ? 'hidden' : 'collapsed';
+        const barText = mode === 'collapsed' ? `Ausgeblendet (Stichwort ${quote(word)}): ${info.title || 'Anzeige ' + adId}`
+            : mode === 'revealed' ? `Enthält dein Stichwort ${quote(word)}` : '';
+        const bar = card.querySelector(':scope > .ksw-note');
+        const target = hideTarget(card, adId);
+
+        // Nur eingreifen, wenn sich etwas geändert hat oder die Seite unsere Änderungen entfernt hat
+        if ((card.dataset.kswState || '') !== (barText ? mode : '')) {
+            if (barText) card.dataset.kswState = mode; else delete card.dataset.kswState;
+        }
+        if (target.hasAttribute('data-ksw-hidden') !== (mode === 'hidden')) target.toggleAttribute('data-ksw-hidden', mode === 'hidden');
+        if ((bar ? bar.dataset.kind + bar.firstChild.textContent : '') !== (barText ? mode + barText : '')) {
+            if (bar) bar.remove();
+            if (barText) {
+                card.prepend(noteBar(mode, barText, [
+                    mode === 'collapsed'
+                        ? ['Kurz zeigen', () => { revealed.add(adId); apply(); }]
+                        : ['Wieder einklappen', () => { revealed.delete(adId); apply(); }],
+                    ['Stichwörter …', openWords],
+                ]));
+            }
+        }
+        return mode === 'hidden' || mode === 'collapsed';
+    }
+
+    // Stichwort für Hinweise: ohne doppelte Anführungszeichen
+    const quote = (word) => `„${word.replace(/"/g, '')}“`;
+
+    function updatePill() {
+        if (!hiddenCount) {
+            if (pill) pill.remove();
+            return;
+        }
+        if (!pill) pill = el('button', { type: 'button', className: 'ksw-ui ksw-pill', title: 'Stichwörter verwalten', onclick: openWords });
+        const text = `${hiddenCount} durch Stichwort ausgeblendet`;
+        if (pill.textContent !== text) pill.textContent = text;
+        if (!pill.isConnected) document.body.appendChild(pill);
+    }
+
+    function apply() {
+        if (!isListPage) return;
+        ensureStyles();
+        const hidden = new Set();
+        findAdCards(document).forEach((adId, card) => { if (applyCard(card, adId)) hidden.add(adId); });
+        hiddenCount = hidden.size;
+        updatePill();
+    }
+
+    // ------------------------------------------------------------------
+    // Einstellungen (im Superscript-Dialog)
+    // ------------------------------------------------------------------
+
+    // Ändern immer auf dem frisch geladenen Stand, damit parallel offene Tabs nichts überschreiben
+    function storeWords(list) {
+        const ok = save(CONFIG.keys.words, list);
+        useWords(loadWords());
+        apply();
+        return ok;
+    }
+
+    function setSetting(key, value) {
+        settings = { ...loadSettings(), [key]: value };
+        save(CONFIG.keys.settings, settings);
+        apply();
+        if (redraw) redraw();
+    }
+
+    let redraw = null; // zeichnet die Verwaltung im offenen Dialog neu
+
+    const plural = (n) => `${n} Stichw${n === 1 ? 'ort' : 'örter'}`;
+
+    function addReport(r) {
+        return [
+            r.added ? `${plural(r.added)} hinzugefügt` : '',
+            r.existing ? `${r.existing} schon vorhanden` : '',
+            r.invalid ? `${r.invalid} nicht übernommen (${CONFIG.wordMin} bis ${CONFIG.wordMax} Zeichen)` : '',
+            r.full ? `${r.full} nicht übernommen (höchstens ${CONFIG.max})` : '',
+        ].filter(Boolean).join(', ') + '.';
+    }
+
+    function manageBox() {
+        const list = el('ul', { className: 'ksw-words', 'aria-label': 'Stichwörter' });
+        const status = el('p', { className: 'ks-hint', role: 'status' });
+        const input = el('input', { className: 'ksw-input', type: 'text', placeholder: 'z. B. defekt, Bastler, "suche"',
+            'aria-label': 'Neue Stichwörter, mit Komma getrennt' });
+
+        const draw = (message) => {
+            list.replaceChildren(...words.map(w => el('li', { className: 'ksw-word' },
+                el('span', { title: w }, w),
+                el('button', { type: 'button', title: 'Entfernen', 'aria-label': `${w} entfernen`, onclick: () => {
+                    storeWords(loadWords().filter(x => normText(x) !== normText(w)));
+                    draw(`${quote(w)} entfernt.`);
+                    input.focus();
+                } }, '×'))));
+            status.textContent = [message || '',
+                !words.length ? 'Noch keine Stichwörter.' : isListPage ? `Auf dieser Seite ausgeblendet: ${hiddenCount}.` : ''].filter(Boolean).join(' ');
+        };
+        const add = () => {
+            const parts = input.value.split(/[,;\n]/).filter(s => s.trim());
+            if (!parts.length) return;
+            const r = mergeWords(loadWords(), parts);
+            const ok = storeWords(r.words);
+            if (ok && !r.invalid && !r.full) input.value = '';
+            draw(ok ? addReport(r) : 'Speichern hat nicht geklappt.');
+            input.focus();
+        };
+        input.addEventListener('keydown', e => { if (e.key === 'Enter') { e.preventDefault(); add(); } });
+        redraw = () => draw();
+        draw();
+        return el('div', { className: 'ksw-manage' },
+            el('div', { className: 'ks-row' }, input, el('button', { type: 'button', className: 'ks-action', onclick: add }, 'Hinzufügen')),
+            list, status);
+    }
+
+    KS.addSettings('stichwort', () => {
+        ensureStyles();
+        return [
+            el('h3', {}, 'Stichwortfilter'),
+            manageBox(),
+            KS.radio('ksw-mode', 'Treffer als Hinweiszeile einklappen („Kurz zeigen“ möglich)', settings.mode === 'collapse', () => setSetting('mode', 'collapse')),
+            KS.radio('ksw-mode', 'Treffer ganz ausblenden', settings.mode === 'hide', () => setSetting('mode', 'hide')),
+            KS.checkbox('Nur den Titel prüfen, nicht die Kurzbeschreibung', settings.titleOnly, v => setSetting('titleOnly', v)),
+            el('p', { className: 'ks-hint' }, 'Ein Stichwort trifft am Wortanfang: „defekt“ findet auch „defekter“. '
+                + 'Mit * davor trifft es auch mitten im Wort (*defekt findet „Displaydefekt“), in Anführungszeichen nur das ganze Wort ("rad"). '
+                + 'Geprüft wird nur der Text in der Ergebnisliste, nicht die ganze Beschreibung.'),
+        ];
+    });
+
+    // ------------------------------------------------------------------
+    // Export und Import
+    // ------------------------------------------------------------------
+
+    KS.addTransfer('stichwort', {
+        label: 'Stichwörter',
+        export: () => ({ count: loadWords().length, data: { words: loadWords() } }),
+        plan: (data) => {
+            const incoming = isObj(data) && Array.isArray(data.words) ? data.words.slice(0, 5000) : null;
+            if (!incoming) return null;
+            const merge = () => mergeWords(loadWords(), incoming);
+            const { added, existing, invalid, full } = merge();
+            return { added, existing, invalid, full, apply: () => storeWords(merge().words) };
+        },
+    });
+
+    // ------------------------------------------------------------------
+    // Start
+    // ------------------------------------------------------------------
+
+    const reload = () => {
+        useWords(loadWords());
+        settings = loadSettings();
+        apply();
+        if (redraw) redraw();
+    };
+    KS.onRemoteChange(CONFIG.keys.words, reload);
+    KS.onRemoteChange(CONFIG.keys.settings, reload);
+    window.addEventListener('pageshow', (e) => { if (e.persisted) reload(); });
+
+    apply();
+    if (isListPage) {
+        // Nachgeladene Ergebnisse und neu aufgebaute Karten, gebündelt einmal pro Frame
+        let scheduled = false;
+        new MutationObserver(() => {
+            if (scheduled) return;
+            scheduled = true;
+            requestAnimationFrame(() => { scheduled = false; apply(); });
+        }).observe(document.documentElement, { childList: true, subtree: true });
+    }
+})();
+});
+
+// ========================================================================
+// Modul „Gespeicherte Suchen“ 0.3.0: src/suchen.js
+// Nur im Superscript
+// ========================================================================
+KS.module("suchen", {"label":"Gespeicherte Suchen","version":"0.3.0","description":"Sidebar mit eigenen, benannten Suchen zum schnellen Umschalten, optional mit Zähler für neue Anzeigen."}, function () {
 /*
  * Modul: Gespeicherte Suchen
  * --------------------------
@@ -4156,8 +4678,8 @@ KS.module("suchen", {"label":"Gespeicherte Suchen","version":"0.2.5","descriptio
  * - optional „3 neu“: lädt die erste Ergebnisseite gespeicherter Suchen im Hintergrund
  *   (standardmäßig aus, höchstens einmal pro Stunde und Suche, pro Seitenaufruf höchstens 5)
  *   und zählt Anzeigen, die beim letzten Besuch der Suche noch nicht da waren. Schon
- *   gesehene (Modul Preisverlauf) und ausgeblendete Anzeigen (Modul Nutzer ausblenden)
- *   zählen nicht mit.
+ *   gesehene (Modul Preisverlauf) und ausgeblendete Anzeigen (Module Nutzer ausblenden und
+ *   Stichwortfilter) zählen nicht mit.
  */
 
 (function () {
@@ -4388,8 +4910,10 @@ KS.module("suchen", {"label":"Gespeicherte Suchen","version":"0.2.5","descriptio
                 });
                 if (!claimed) continue;
                 try {
-                    const ids = mainListAdIds(await fetchDoc(s.url));
-                    updateSearch(s.id, x => { x.count = countNew(x, ids); x.total = ids.length; x.error = ''; });
+                    const doc = await fetchDoc(s.url);
+                    const ids = mainListAdIds(doc);
+                    const filtered = KS.filteredAdIds(doc);
+                    updateSearch(s.id, x => { x.count = countNew(x, ids.filter(id => !filtered.has(id))); x.total = ids.length; x.error = ''; });
                 } catch (e) {
                     updateSearch(s.id, x => { x.error = clip(e.message, 120) || 'Fehler'; });
                 }
@@ -4629,6 +5153,62 @@ KS.module("suchen", {"label":"Gespeicherte Suchen","version":"0.2.5","descriptio
     ]);
 
     // ------------------------------------------------------------------
+    // Export und Import (siehe src/uebertragen.js)
+    // ------------------------------------------------------------------
+
+    // Führt die Suchen einer Datei mit den gespeicherten zusammen, ohne zu speichern. Gleich ist,
+    // was dieselbe Adresse hat: Name und Platz bleiben, Besuche und bekannte Anzeigen werden ergänzt.
+    function mergeImport(incoming) {
+        const list = loadSearches();
+        const r = { list, added: 0, existing: 0, invalid: 0, full: 0 };
+        incoming.forEach(raw => {
+            const s = isObj(raw) ? cleanSearch({ ...raw, added: KS.importTime(raw.added), visited: KS.importTime(raw.visited), count: 0, total: 0, checked: 0, error: '' }) : null;
+            if (!s) { r.invalid++; return; }
+            const cur = list.find(x => x.url === s.url);
+            if (cur) {
+                r.existing++;
+                const newer = s.visited > cur.visited;
+                const [older, latest] = newer ? [cur.known, s.known] : [s.known, cur.known];
+                const last = new Set(latest);
+                cur.known = [...older.filter(id => !last.has(id)), ...latest].slice(-CONFIG.knownMax);
+                cur.added = Math.min(cur.added, s.added);
+                // Auf dem anderen Rechner später besucht: der Zähler hier ist überholt, bald neu prüfen
+                if (newer) Object.assign(cur, { visited: s.visited, count: 0, checked: 0 });
+            } else if (list.length >= CONFIG.max) {
+                r.full++;
+            } else {
+                if (list.some(x => x.id === s.id)) s.id = newId();
+                list.push(s);
+                r.added++;
+            }
+        });
+        return r;
+    }
+
+    KS.addTransfer('suchen', {
+        label: 'Gespeicherte Suchen',
+        export: () => {
+            const list = loadSearches();
+            return { count: list.length, data: { searches: list.map(({ id, name, url, added, visited, known }) => ({ id, name, url, added, visited, known })) } };
+        },
+        plan: (data) => {
+            const incoming = isObj(data) && Array.isArray(data.searches) ? data.searches.slice(0, 1000) : null;
+            if (!incoming) return null;
+            const { added, existing, invalid, full } = mergeImport(incoming);
+            return {
+                added, existing, invalid, full,
+                apply: () => {
+                    const { list } = mergeImport(incoming);
+                    if (!save(CONFIG.keys.searches, list)) return false;
+                    searches = list;
+                    render();
+                    return true;
+                },
+            };
+        },
+    });
+
+    // ------------------------------------------------------------------
     // Start
     // ------------------------------------------------------------------
 
@@ -4654,6 +5234,169 @@ KS.module("suchen", {"label":"Gespeicherte Suchen","version":"0.2.5","descriptio
     }).observe(document.documentElement, { childList: true, subtree: true });
 
     setTimeout(() => { if (document.visibilityState === 'visible') checkSearches(false); }, CONFIG.checkDelayMs);
+})();
+});
+
+// ========================================================================
+// Modul „Export & Import“ 0.3.0: src/uebertragen.js
+// Nur im Superscript
+// ========================================================================
+KS.module("uebertragen", {"label":"Export & Import","version":"0.3.0","description":"Preisverlauf, gespeicherte Suchen und Stichwörter als Datei sichern und auf einem anderen Rechner zusammenführen."}, function () {
+/*
+ * Modul: Export & Import
+ * ----------------------
+ * Speichert Preisverlauf, gespeicherte Suchen und Stichwörter als JSON-Datei und liest sie auf
+ * einem anderen Rechner wieder ein. Beim Import wird jeder Eintrag geprüft und mit dem
+ * vorhandenen Stand zusammengeführt; nichts wird gelöscht oder ersetzt. Es werden keine
+ * Anfragen gestellt, die Datei bleibt auf deinem Rechner.
+ *
+ * Was übertragen wird, melden die Module selbst über KS.addTransfer an:
+ *   label          Name in der Anzeige
+ *   export()       -> { count, data }
+ *   plan(data)     -> null (nicht lesbar) oder { added, existing, invalid, full, apply() };
+ *                     plan() ändert nichts, apply() speichert und meldet, ob es geklappt hat
+ *
+ * Aufbau der Datei: { format, formatVersion, version, exported, data: { <Modul-ID>: … } }
+ */
+
+(function () {
+    'use strict';
+
+    const FORMAT = 'kleinanzeigen-superscript';
+    const FORMAT_VERSION = 1;
+    // 20.000 Anzeigen mit vollem Verlauf bleiben darunter
+    const MAX_BYTES = 30 * 1024 * 1024;
+
+    const { el, isObj } = KS;
+    const fmt = (n) => n.toLocaleString('de-DE');
+
+    // ------------------------------------------------------------------
+    // Export
+    // ------------------------------------------------------------------
+
+    function buildExport() {
+        const data = {};
+        const counts = [];
+        Object.entries(KS.transfers).forEach(([id, t]) => {
+            const part = t.export();
+            data[id] = part.data;
+            counts.push(`${t.label}: ${fmt(part.count)}`);
+        });
+        const file = { format: FORMAT, formatVersion: FORMAT_VERSION, version: KS.VERSION, exported: new Date().toISOString(), data };
+        return { text: JSON.stringify(file), counts };
+    }
+
+    function download(filename, text) {
+        const url = URL.createObjectURL(new Blob([text], { type: 'application/json' }));
+        const a = el('a', { href: url, download: filename, style: 'display:none' });
+        document.body.appendChild(a);
+        a.click();
+        a.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 2000);
+    }
+
+    // Datum im Dateinamen nach Ortszeit
+    function fileName() {
+        const d = new Date();
+        const two = (n) => String(n).padStart(2, '0');
+        return `superscript-daten-${d.getFullYear()}-${two(d.getMonth() + 1)}-${two(d.getDate())}.json`;
+    }
+
+    // ------------------------------------------------------------------
+    // Import
+    // ------------------------------------------------------------------
+
+    // Prüft die Datei und plant das Zusammenführen, ohne etwas zu ändern. Wirft bei unlesbaren Dateien.
+    function planImport(text) {
+        let file;
+        try { file = JSON.parse(text.replace(/^\uFEFF/, '')); } catch (e) { throw new Error('Die Datei ist kein gültiges JSON.'); }
+        if (isObj(file) && file.format === 'kleinanzeigen-blockliste') {
+            throw new Error('Das ist eine Blockliste. Die importierst du über den Button „Blockliste“ unten links.');
+        }
+        if (!isObj(file) || file.format !== FORMAT || !isObj(file.data)) throw new Error('Das ist keine Export-Datei des Superscripts.');
+        if (!Number.isInteger(file.formatVersion) || file.formatVersion < 1) throw new Error('Die Export-Datei ist beschädigt.');
+        if (file.formatVersion > FORMAT_VERSION) throw new Error('Die Datei stammt aus einer neueren Version. Bitte zuerst das Superscript aktualisieren.');
+
+        const parts = [];
+        const notes = [];
+        Object.entries(KS.transfers).forEach(([id, t]) => {
+            if (!Object.hasOwn(file.data, id)) return;
+            const plan = t.plan(file.data[id]);
+            if (plan) parts.push({ label: t.label, ...plan });
+            else notes.push(`${t.label}: nicht lesbar, wird übersprungen.`);
+        });
+        if (Object.keys(file.data).some(id => !Object.hasOwn(KS.transfers, id))) {
+            notes.push('Die Datei enthält Daten von Modulen, die hier ausgeschaltet oder nicht vorhanden sind. Sie werden übersprungen.');
+        }
+        const when = new Date(typeof file.exported === 'string' ? file.exported : NaN);
+        return { parts, notes, date: Number.isNaN(when.getTime()) ? '' : when.toLocaleDateString('de-DE') };
+    }
+
+    function partText(p) {
+        return `${p.label}: ` + [
+            `${fmt(p.added)} neu`,
+            `${fmt(p.existing)} schon vorhanden`,
+            p.invalid ? `${fmt(p.invalid)} ungültig (übersprungen)` : '',
+            p.full ? `${fmt(p.full)} über der Höchstzahl (entfallen)` : '',
+        ].filter(Boolean).join(', ');
+    }
+
+    // ------------------------------------------------------------------
+    // Einstellungen (im Superscript-Dialog)
+    // ------------------------------------------------------------------
+
+    KS.addSettings('uebertragen', () => {
+        const out = el('div', { role: 'status' });
+        const note = (kind, ...children) => out.replaceChildren(el('div', { className: 'ks-note', dataset: { kind } }, children.flat()));
+        const line = (text) => el('div', {}, text);
+
+        const file = el('input', { type: 'file', accept: '.json,application/json', hidden: true, 'aria-label': 'Export-Datei' });
+        file.addEventListener('change', async () => {
+            const f = file.files[0];
+            file.value = ''; // dieselbe Datei lässt sich danach erneut wählen
+            if (!f) return;
+            try {
+                if (f.size > MAX_BYTES) throw new Error('Die Datei ist zu groß für einen Export des Superscripts.');
+                const plan = planImport(await f.text());
+                if (!plan.parts.length) {
+                    note('error', line('In der Datei ist nichts, was sich importieren lässt.'), plan.notes.map(line));
+                    return;
+                }
+                const apply = () => {
+                    const failed = plan.parts.filter(p => !p.apply()).map(p => p.label);
+                    if (failed.length) note('error', line(`Speichern hat nicht geklappt: ${failed.join(', ')}. Dort ist alles wie vorher.`));
+                    else note('ok', line('Zusammengeführt.'), plan.parts.map(p => line(partText(p))));
+                };
+                note('info',
+                    line(`${f.name}${plan.date ? ` vom ${plan.date}` : ''}:`),
+                    plan.parts.map(p => line(partText(p))),
+                    plan.notes.map(line),
+                    el('div', { className: 'ks-row', style: 'margin-top:8px' },
+                        el('button', { type: 'button', className: 'ks-action', onclick: apply }, 'Zusammenführen'),
+                        el('button', { type: 'button', className: 'ks-action', onclick: () => out.replaceChildren() }, 'Abbrechen')));
+            } catch (e) {
+                note('error', line(e.message || 'Die Datei lässt sich nicht lesen.'));
+            }
+        });
+
+        const labels = Object.values(KS.transfers).map(t => t.label);
+        return [
+            el('h3', {}, 'Export & Import'),
+            el('div', { className: 'ks-row' },
+                el('button', { type: 'button', className: 'ks-action', disabled: !labels.length, onclick: () => {
+                    const { text, counts } = buildExport();
+                    const name = fileName();
+                    download(name, text);
+                    note('ok', line(`${name} wird heruntergeladen.`), line(counts.join(', ')));
+                } }, 'Als Datei exportieren'),
+                el('button', { type: 'button', className: 'ks-action', disabled: !labels.length, onclick: () => file.click() }, 'Datei importieren …'),
+                file),
+            out,
+            el('p', { className: 'ks-hint' }, (labels.length ? `Enthält: ${labels.join(', ')}. ` : 'Die Module mit übertragbaren Daten sind ausgeschaltet. ')
+                + 'Beim Import wird zusammengeführt, vorhandene Einträge bleiben. Die Blockliste hat ihren eigenen Export. '
+                + 'Die Datei zeigt, was du gesucht und angesehen hast; gib sie nicht weiter.'),
+        ];
+    });
 })();
 });
 })();
